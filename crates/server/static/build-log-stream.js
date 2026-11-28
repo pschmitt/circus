@@ -1,5 +1,16 @@
 "use strict";
 
+const lineFragment = window.location.hash.slice(1);
+const linkedLine = document.getElementById(lineFragment);
+
+for (const output of document.querySelectorAll("[data-build-log-tail]")) {
+  if (output.contains(linkedLine)) {
+    linkedLine.scrollIntoView({ block: "nearest" });
+  } else if (!lineFragment) {
+    output.scrollTop = output.scrollHeight;
+  }
+}
+
 for (const output of document.querySelectorAll("[data-build-log-stream]")) {
   const status = output.parentElement.querySelector("[data-build-log-status]");
   const source = new EventSource(output.dataset.buildLogStream);

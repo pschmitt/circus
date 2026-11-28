@@ -1454,7 +1454,7 @@ async fn log_page(
         if log.lines.is_empty() {
           <p class="log-empty">"No output to display."</p>
         } else {
-          <ol class="log-lines" tabindex="0" aria-label="Build output lines">
+          <ol class="log-lines" data-build-log-tail="" tabindex="0" aria-label="Build output lines">
             for line in &log.lines {
               <li
                 id=(format!("log-line-{}", line.number))
@@ -1469,6 +1469,7 @@ async fn log_page(
               </li>
             }
           </ol>
+          <script src="/static/build-log-stream.js" defer="defer"></script>
         }
       </section>
       if !log.activities.is_empty() || failed {

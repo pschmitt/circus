@@ -2998,8 +2998,6 @@ button:disabled {
   grid-template-columns: 4ch minmax(0, 1fr);
   gap: 12px;
   padding: 0 14px 0 10px;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 20px;
 }
 
 .log-line-number {
