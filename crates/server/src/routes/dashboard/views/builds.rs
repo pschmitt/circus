@@ -1420,120 +1420,106 @@ async fn log_page(
   simple: bool,
 ) -> Result<impl View> {
   let failed = details.status_class == "failed";
+  let last_error = log.lines.iter().rfind(|line| line.level_class() == "error");
+  let last_error_href =
+    last_error.map(|line| format!("#log-line-{}", line.number));
+  let failure_message = last_error.map(|line| line.text.clone());
 
   Ok(view! {
     <section class="build-log-hero">
-      <div class="build-log-title">
-        <div class="build-log-kicker">"Build log"</div>
-        <h1>(details.job_name.clone())</h1>
-        <div class="build-log-meta">
-          if details.is_snapshot { <span class="snapshot-badge">"Ad hoc"</span> }
-          <span class=(format!("status status-{}", details.status_class))>(details.status_text.clone())</span>
-          <span>(details.system.clone())</span>
-          if !details.duration.is_empty() {
-            <span>(details.duration.clone())</span>
-          }
-          if !simple {
-            <a href=(format!("/build/{}", details.id))>"Build #" (details.id_short.clone())</a>
-          }
-        </div>
-      </div>
-      <div class="build-log-facts" aria-label="Build log summary">
-        <div class="build-log-fact">
-          <strong>(log.summary.visible_lines)</strong>
-          <span>"lines"</span>
-        </div>
-        <div class="build-log-fact">
-          <strong>(log.summary.activity_count)</strong>
-          <span>"activities"</span>
-        </div>
-        <div class="build-log-fact build-log-fact-error">
-          <strong>(log.summary.error_count)</strong>
-          <span>"errors"</span>
-        </div>
-        <div class="build-log-fact build-log-fact-warn">
-          <strong>(log.summary.warning_count)</strong>
-          <span>"warnings"</span>
-        </div>
+      <h1>(details.job_name.clone())</h1>
+      <div class="build-log-meta">
+        if details.is_snapshot { <span class="snapshot-badge">"Ad hoc"</span> }
+        <span class=(format!("status status-{}", details.status_class))>(details.status_text.clone())</span>
+        <span>(details.system.clone())</span>
+        if !details.duration.is_empty() {
+          <span>(details.duration.clone())</span>
+        }
+        if !simple {
+          <a href=(format!("/build/{}", details.id))>"Build details"</a>
+        }
       </div>
     </section>
     <div class="log-layout">
-      <aside class="log-activities" aria-label="Build failure summary">
+      <section class="log-stream" aria-labelledby="build-output-title">
         <div class="log-pane-header">
-          <h2>(if failed { "Failure" } else { "Activity" })</h2>
-          <span>(log.summary.activity_count) " activities"</span>
-        </div>
-        if log.activities.is_empty() {
-          <div class="empty compact-empty">
-            <div class="empty-title">"No Nix activity events."</div>
-          </div>
-        } else {
-          if failed {
-            for activity in log.activities.iter().filter(|activity| activity.is_failed()) {
-              <section class="failure-activity">
-                <div class="failure-title">(activity.label.clone())</div>
-                <div class="failure-meta">
-                  <span>(activity.kind())</span>
-                  if !activity.line_range.is_empty() {
-                    <span>(activity.line_range.clone())</span>
-                  }
-                  if !activity.detail.is_empty() {
-                    <span>(activity.detail.clone())</span>
-                  }
-                </div>
-              </section>
+          <h2 id="build-output-title">"Build output"</h2>
+          <div class="log-output-tools">
+            <span>(log.summary.visible_lines) " lines"</span>
+            if let Some(href) = last_error_href {
+              <a href=(href)>"Last error"</a>
             }
-            <div class="activity-context-title">"Context"</div>
-          }
-          <ol class="activity-list">
-            for activity in log.activities.iter().filter(|activity| !activity.is_failed()) {
+          </div>
+        </div>
+        if log.lines.is_empty() {
+          <p class="log-empty">"No output to display."</p>
+        } else {
+          <ol class="log-lines" tabindex="0" aria-label="Build output lines">
+            for line in &log.lines {
               <li
-                class=(format!("activity-item activity-{}", activity.status_class()))
-                style=(format!("--activity-depth: {}", activity.depth))
+                id=(format!("log-line-{}", line.number))
+                class=(format!("log-line log-line-{}", line.level_class()))
               >
-                <span class="activity-dot"></span>
-                <div class="activity-body">
-                  <span class="activity-label">(activity.label.clone())</span>
-                  <div class="activity-meta">
-                    <span>(activity.kind())</span>
-                    <span>(activity.status())</span>
-                    if !activity.detail.is_empty() {
-                      <span>(activity.detail.clone())</span>
-                    }
-                  </div>
-                </div>
+                <span class="log-line-number" aria-hidden="true">(line.number)</span>
+                if line.is_phase() {
+                  <span class="log-phase-label">(line.text.clone())</span>
+                } else {
+                  <span class="log-line-text">(line.text.clone())</span>
+                }
               </li>
             }
           </ol>
         }
-      </aside>
-      <section class="log-stream" aria-label="Build log lines">
-        <div class="log-pane-header">
-          <h2>"Log Stream"</h2>
-          <span>"Nix output"</span>
-        </div>
-        if log.lines.is_empty() {
-          <div class="empty compact-empty">
-            <div class="empty-title">"No displayable log lines."</div>
-          </div>
-        } else {
-          <ol class="log-lines">
-            for line in &log.lines {
-              if line.is_phase() {
-                <li class="log-line log-line-phase">
-                  <span class="log-line-number">(line.number)</span>
-                  <span class="log-phase-label">(line.text.clone())</span>
-                </li>
-              } else {
-                <li class=(format!("log-line log-line-{}", line.level_class()))>
-                  <span class="log-line-number">(line.number)</span>
-                  <span class="log-line-text">(line.text.clone())</span>
-                </li>
-              }
-            }
-          </ol>
-        }
       </section>
+      if !log.activities.is_empty() || failed {
+        <aside class="log-activities" aria-label="Build context">
+          if failed {
+            <section class="log-failure">
+              <h2>"Failure"</h2>
+              <p class="log-failure-counts">
+                (log.summary.error_count) (if log.summary.error_count == 1 { " error" } else { " errors" })
+                if log.summary.warning_count > 0 {
+                  " · " (log.summary.warning_count)
+                  (if log.summary.warning_count == 1 { " warning" } else { " warnings" })
+                }
+              </p>
+              if let Some(message) = failure_message {
+                <p class="log-failure-message">(message)</p>
+              } else {
+                for activity in log.activities.iter().filter(|activity| activity.is_failed()) {
+                  <p class="log-failure-message">(activity.label.clone())</p>
+                }
+              }
+            </section>
+          }
+          if !log.activities.is_empty() {
+            <details class="log-activity-disclosure">
+              <summary>"Nix activities" <span>(log.summary.activity_count)</span></summary>
+              <ol class="activity-list" tabindex="0" aria-label="Nix activities">
+                for activity in &log.activities {
+                  <li
+                    class=(format!("activity-item activity-{}", activity.status_class()))
+                    style=(format!("--activity-depth: {}", activity.depth.min(3)))
+                  >
+                    <div class="activity-body">
+                      <div class="activity-label">(activity.label.clone())</div>
+                      <div class="activity-meta">
+                        (activity.kind()) " · " (activity.status())
+                        if !activity.line_range.is_empty() {
+                          " · " (activity.line_range.clone())
+                        }
+                      </div>
+                      if !activity.detail.is_empty() && !activity.label.contains(&activity.detail) {
+                        <div class="activity-meta activity-detail">(activity.detail.clone())</div>
+                      }
+                    </div>
+                  </li>
+                }
+              </ol>
+            </details>
+          }
+        </aside>
+      }
     </div>
   })
 }
