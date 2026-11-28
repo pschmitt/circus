@@ -168,16 +168,19 @@ pub async fn upsert_github_pr_comment(
   latest_event.jobs = crate::JobSummary::from_counts_including_pending(&counts);
   let failed_jobs = transaction
     .query(
-      "SELECT b.id, b.job_name FROM builds b JOIN evaluations e ON e.id = \
-       b.evaluation_id JOIN jobsets j ON j.id = e.jobset_id JOIN evaluations \
-       selected ON selected.id = $1 JOIN jobsets source ON source.id = \
-       selected.jobset_id WHERE j.project_id = source.project_id AND \
-       e.pr_number = selected.pr_number AND e.commit_hash = \
-       selected.commit_hash AND e.superseded_by IS NULL AND b.status IN \
-       ('failed', 'failed_with_output', 'dependency_failed', \
+      "SELECT b.id, b.job_name, b.system, b.status, RIGHT(b.error_message, \
+       8192) AS error_tail, COALESCE(b.log_path <> '', false) AS has_log FROM \
+       builds b JOIN evaluations e ON e.id = b.evaluation_id JOIN jobsets j \
+       ON j.id = e.jobset_id JOIN evaluations selected ON selected.id = $1 \
+       JOIN jobsets source ON source.id = selected.jobset_id WHERE \
+       j.project_id = source.project_id AND e.pr_number = selected.pr_number \
+       AND e.commit_hash = selected.commit_hash AND e.superseded_by IS NULL \
+       AND b.status IN ('failed', 'failed_with_output', 'dependency_failed', \
        'cached_failure', 'timeout', 'oom_killed', 'unsupported_system', \
        'log_limit_exceeded', 'nar_size_limit_exceeded', 'non_deterministic') \
-       ORDER BY (b.job_name LIKE 'drv:%'), b.job_name, b.id LIMIT 6",
+       AND NOT (b.status = 'dependency_failed' AND b.job_name LIKE 'drv:%') \
+       ORDER BY (b.status = 'dependency_failed'), (b.job_name LIKE 'drv:%'), \
+       b.job_name, b.system, b.id LIMIT 6",
       &[&event.evaluation_id],
     )
     .await
@@ -189,7 +192,16 @@ pub async fn upsert_github_pr_comment(
     builds: build_failure_summary(&counts),
     failed_jobs: failed_jobs
       .into_iter()
-      .map(|row| (row.get("id"), row.get("job_name")))
+      .map(|row| {
+        FailedJob {
+          id:         row.get("id"),
+          name:       row.get("job_name"),
+          system:     row.get("system"),
+          status:     row.get("status"),
+          error_tail: row.get("error_tail"),
+          has_log:    row.get("has_log"),
+        }
+      })
       .collect(),
     pending_arm,
   };
@@ -320,7 +332,15 @@ async fn upsert_github_pr_comment_locked(
     let links: Vec<_> = diagnostics
       .failed_jobs
       .iter()
-      .map(|(id, name)| {
+      .map(|job| {
+        let FailedJob {
+          id,
+          name,
+          system,
+          status,
+          error_tail,
+          has_log,
+        } = job;
         let label = if name.len() <= 96
           && name
             .bytes()
@@ -330,10 +350,27 @@ async fn upsert_github_pr_comment_locked(
         } else {
           "Build log"
         };
-        format!("[{label}]({base}/build/{id})")
+        let platform = match system.as_deref() {
+          Some("x86_64-linux") => " · x86_64-linux",
+          Some("aarch64-linux") => " · aarch64-linux",
+          Some("x86_64-darwin") => " · x86_64-darwin",
+          Some("aarch64-darwin") => " · aarch64-darwin",
+          _ => "",
+        };
+        let diagnostic = if status == "dependency_failed" {
+          " · prerequisite failed".to_owned()
+        } else {
+          error_tail
+            .as_deref()
+            .map_or_else(String::new, build_log_summary)
+        };
+        let log_suffix = if *has_log { "/log" } else { "" };
+        format!(
+          "- [{label}]({base}/build/{id}{log_suffix}){platform}{diagnostic}"
+        )
       })
       .collect();
-    notes.push(format!("**Build details** · {}", links.join(" · ")));
+    notes.push(format!("**Failed jobs**\n\n{}", links.join("\n")));
   }
   if diagnostics.pending_arm > 0 {
     let reason = if pull
@@ -452,8 +489,54 @@ fn evaluation_error_summary(error: &str, expression: &str) -> Option<String> {
 struct CommentDiagnostics {
   evaluation:  Option<String>,
   builds:      Option<String>,
-  failed_jobs: Vec<(uuid::Uuid, String)>,
+  failed_jobs: Vec<FailedJob>,
   pending_arm: i64,
+}
+
+struct FailedJob {
+  id:         uuid::Uuid,
+  name:       String,
+  system:     Option<String>,
+  status:     String,
+  error_tail: Option<String>,
+  has_log:    bool,
+}
+
+fn build_log_summary(tail: &str) -> String {
+  // PR comments may be public. The log is repository-controlled and may
+  // include secrets, so emit only fixed messages and validated exit codes.
+  let diagnosis = [
+    (
+      "hash mismatch in fixed-output derivation",
+      "fixed-output hash mismatch",
+    ),
+    ("No space left on device", "builder ran out of disk space"),
+    ("panicked at", "Rust panic"),
+    (
+      "failed to run custom build command",
+      "Cargo build script failed",
+    ),
+    ("error[E", "Rust compiler error"),
+  ]
+  .into_iter()
+  .find_map(|(needle, diagnostic)| tail.contains(needle).then_some(diagnostic));
+  let exit_code =
+    tail
+      .split_once("failed with exit code ")
+      .and_then(|(_, rest)| {
+        let end = rest
+          .find(|c: char| !c.is_ascii_digit())
+          .unwrap_or(rest.len());
+        rest[..end].parse::<u8>().ok()
+      });
+  match (diagnosis, exit_code) {
+    (Some(diagnosis), Some(code)) => {
+      format!(" · {diagnosis} (exit code {code})")
+    },
+    (Some(diagnosis), None) => format!(" · {diagnosis}"),
+    (None, Some(code)) => format!(" · exit code {code}"),
+    (None, None) => String::new(),
+  }
 }
 
 fn build_failure_summary(counts: &[(BuildStatus, i64)]) -> Option<String> {
@@ -947,6 +1030,14 @@ mod pr_comment_tests {
 
   use super::*;
   use crate::JobSummary;
+
+  #[test]
+  fn public_build_diagnostic_omits_raw_log_content() {
+    let tail = "builder failed with exit code 101;\nthread 'main' panicked at \
+                /private/source.rs:42:\ninternal error details";
+    assert_eq!(build_log_summary(tail), " · Rust panic (exit code 101)");
+    assert_eq!(build_log_summary("internal error details"), "");
+  }
 
   fn event(jobs: JobSummary) -> EvaluationEvent {
     EvaluationEvent {
