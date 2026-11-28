@@ -169,13 +169,21 @@ pub async fn upsert_github_pr_comment(
   let failed_jobs = transaction
     .query(
       "SELECT b.id, b.job_name, b.system, b.status, RIGHT(b.error_message, \
-       8192) AS error_tail, COALESCE(b.log_path <> '', false) AS has_log FROM \
+       8192) AS error_tail, CASE WHEN original_jobset.project_id = \
+       j.project_id AND original.log_path <> '' THEN original.id END AS \
+       original_log_id, COALESCE(b.log_path <> '', false) AS has_log FROM \
        builds b JOIN evaluations e ON e.id = b.evaluation_id JOIN jobsets j \
        ON j.id = e.jobset_id JOIN evaluations selected ON selected.id = $1 \
-       JOIN jobsets source ON source.id = selected.jobset_id WHERE \
-       j.project_id = source.project_id AND e.pr_number = selected.pr_number \
-       AND e.commit_hash = selected.commit_hash AND e.superseded_by IS NULL \
-       AND b.status IN ('failed', 'failed_with_output', 'dependency_failed', \
+       JOIN jobsets source ON source.id = selected.jobset_id LEFT JOIN \
+       failed_paths_cache cache ON b.status = 'cached_failure' AND \
+       cache.drv_path = b.drv_path LEFT JOIN builds original ON original.id = \
+       cache.source_build_id AND original.completed_at <= b.started_at LEFT \
+       JOIN evaluations original_evaluation ON original_evaluation.id = \
+       original.evaluation_id LEFT JOIN jobsets original_jobset ON \
+       original_jobset.id = original_evaluation.jobset_id WHERE j.project_id \
+       = source.project_id AND e.pr_number = selected.pr_number AND \
+       e.commit_hash = selected.commit_hash AND e.superseded_by IS NULL AND \
+       b.status IN ('failed', 'failed_with_output', 'dependency_failed', \
        'cached_failure', 'timeout', 'oom_killed', 'unsupported_system', \
        'log_limit_exceeded', 'nar_size_limit_exceeded', 'non_deterministic') \
        AND NOT (b.status = 'dependency_failed' AND b.job_name LIKE 'drv:%') \
@@ -194,12 +202,13 @@ pub async fn upsert_github_pr_comment(
       .into_iter()
       .map(|row| {
         FailedJob {
-          id:         row.get("id"),
-          name:       row.get("job_name"),
-          system:     row.get("system"),
-          status:     row.get("status"),
-          error_tail: row.get("error_tail"),
-          has_log:    row.get("has_log"),
+          id:              row.get("id"),
+          name:            row.get("job_name"),
+          system:          row.get("system"),
+          status:          row.get("status"),
+          error_tail:      row.get("error_tail"),
+          has_log:         row.get("has_log"),
+          original_log_id: row.get("original_log_id"),
         }
       })
       .collect(),
@@ -340,6 +349,7 @@ async fn upsert_github_pr_comment_locked(
           status,
           error_tail,
           has_log,
+          original_log_id,
         } = job;
         let label = if name.len() <= 96
           && name
@@ -359,6 +369,16 @@ async fn upsert_github_pr_comment_locked(
         };
         let diagnostic = if status == "dependency_failed" {
           " · prerequisite failed".to_owned()
+        } else if status == "cached_failure" {
+          original_log_id.map_or_else(
+            || " · cached failure".to_owned(),
+            |id| {
+              format!(
+                " · cached failure · [Original build \
+                 log]({base}/build/{id}/log)"
+              )
+            },
+          )
         } else {
           error_tail
             .as_deref()
@@ -494,12 +514,13 @@ struct CommentDiagnostics {
 }
 
 struct FailedJob {
-  id:         uuid::Uuid,
-  name:       String,
-  system:     Option<String>,
-  status:     String,
-  error_tail: Option<String>,
-  has_log:    bool,
+  id:              uuid::Uuid,
+  name:            String,
+  system:          Option<String>,
+  status:          String,
+  error_tail:      Option<String>,
+  has_log:         bool,
+  original_log_id: Option<uuid::Uuid>,
 }
 
 fn build_log_summary(tail: &str) -> String {
