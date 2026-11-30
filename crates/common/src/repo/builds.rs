@@ -554,7 +554,7 @@ pub async fn list_pending_in_scheduler_order_filtered(
   limit: i64,
   offset: i64,
 ) -> Result<Vec<Build>> {
-  list_pending(pool, system, job_name, false, limit, offset).await
+  list_pending_ordered(pool, system, job_name, false, limit, offset).await
 }
 
 /// List pending worker builds whose dependencies have succeeded and whose
@@ -566,10 +566,10 @@ pub async fn list_ready_pending(
   pool: &PgPool,
   limit: i64,
 ) -> Result<Vec<Build>> {
-  list_pending(pool, None, None, true, limit, 0).await
+  list_pending_ordered(pool, None, None, true, limit, 0).await
 }
 
-async fn list_pending(
+async fn list_pending_ordered(
   pool: &PgPool,
   system: Option<&str>,
   job_name: Option<&str>,

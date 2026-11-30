@@ -79,6 +79,7 @@ pub struct CompleteDependencyFailedParams<T1: crate::StringSql> {
 pub struct ListPendingInSchedulerOrderParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub system: Option<T1>,
     pub job_name: Option<T2>,
+    pub ready_only: bool,
     pub limit: i64,
     pub offset: i64,
 }
@@ -2581,7 +2582,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct ListPendingInSchedulerOrderStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_pending_in_scheduler_order() -> ListPendingInSchedulerOrderStmt {
     ListPendingInSchedulerOrderStmt(
-        "SELECT b.* FROM builds b WHERE status = 'pending' AND ($1::text IS NULL OR system = $1) AND ($2::text IS NULL OR job_name ILIKE '%' || $2 || '%') ORDER BY COALESCE((SELECT front FROM evaluation_snapshots WHERE evaluation_id = b.evaluation_id), false) DESC, priority DESC, cardinality(COALESCE(effective_features, required_features)) DESC, created_at ASC, id ASC LIMIT $3 OFFSET $4",
+        "SELECT b.* FROM builds b WHERE status = 'pending' AND ($1::text IS NULL OR system = $1) AND ($2::text IS NULL OR job_name ILIKE '%' || $2 || '%') AND (NOT $3::boolean OR ( NOT b.is_aggregate AND NOT EXISTS ( SELECT 1 FROM build_dependencies bd JOIN builds dep ON dep.id = bd.dependency_build_id WHERE bd.build_id = b.id AND dep.status != 'succeeded' ) AND NOT EXISTS ( SELECT 1 FROM builds active WHERE active.drv_path = b.drv_path AND active.status = 'running' ) )) ORDER BY COALESCE((SELECT front FROM evaluation_snapshots WHERE evaluation_id = b.evaluation_id), false) DESC, priority DESC, cardinality(COALESCE(effective_features, required_features)) DESC, created_at ASC, id ASC LIMIT $4 OFFSET $5",
         None,
     )
 }
@@ -2598,12 +2599,13 @@ impl ListPendingInSchedulerOrderStmt {
         client: &'c C,
         system: &'a Option<T1>,
         job_name: &'a Option<T2>,
+        ready_only: &'a bool,
         limit: &'a i64,
         offset: &'a i64,
-    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 4> {
+    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 5> {
         BuildRowQuery {
             client,
-            params: [system, job_name, limit, offset],
+            params: [system, job_name, ready_only, limit, offset],
             query: self.0,
             cached: self.1.as_ref(),
             extractor:
@@ -2655,7 +2657,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         'a,
         's,
         ListPendingInSchedulerOrderParams<T1, T2>,
-        BuildRowQuery<'c, 'a, 's, C, BuildRow, 4>,
+        BuildRowQuery<'c, 'a, 's, C, BuildRow, 5>,
         C,
     > for ListPendingInSchedulerOrderStmt
 {
@@ -2663,11 +2665,12 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         &'s self,
         client: &'c C,
         params: &'a ListPendingInSchedulerOrderParams<T1, T2>,
-    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 4> {
+    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 5> {
         self.bind(
             client,
             &params.system,
             &params.job_name,
+            &params.ready_only,
             &params.limit,
             &params.offset,
         )
