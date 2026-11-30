@@ -488,6 +488,15 @@ pub async fn dispatch_evaluation_update(
   config: &NotificationsConfig,
   encryption_key: Option<&str>,
 ) {
+  match circus_common::repo::evaluations::is_snapshot(pool, evaluation_id).await
+  {
+    Ok(false) => {},
+    Ok(true) => return,
+    Err(error) => {
+      warn!(%error, %evaluation_id, "Unable to determine evaluation source for notification");
+      return;
+    },
+  }
   let (event, project) = match evaluation_event(pool, evaluation_id).await {
     Ok(Some(found)) => found,
     Ok(None) => return,
