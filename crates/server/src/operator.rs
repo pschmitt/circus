@@ -533,20 +533,23 @@ pub async fn projects_with_latest_status(
 ///
 /// Returns an error when the pending-build query fails.
 ///
-/// With `features`, count only builds whose required features are all in the
-/// list, so a worker pool does not scale on builds it can never run.
+/// With `features`, count only ready builds whose required features are all
+/// in the list, so a worker pool scales on work it can run now.
 pub async fn queue(
   state: &AppState,
   features: Option<&[String]>,
 ) -> Result<Vec<OperatorQueueSystem>> {
-  let mut pending =
+  let mut pending = if features.is_some() {
+    circus_common::repo::builds::list_ready_pending(&state.pool, 10_000).await
+  } else {
     circus_common::repo::builds::list_pending_in_scheduler_order(
       &state.pool,
       10_000,
       0,
     )
     .await
-    .map_err(ApiError)?;
+  }
+  .map_err(ApiError)?;
   if let Some(features) = features {
     pending.retain(|build| {
       build

@@ -554,9 +554,32 @@ pub async fn list_pending_in_scheduler_order_filtered(
   limit: i64,
   offset: i64,
 ) -> Result<Vec<Build>> {
+  list_pending(pool, system, job_name, false, limit, offset).await
+}
+
+/// List pending worker builds whose dependencies have succeeded and whose
+/// derivations are not already running.
+///
+/// # Errors
+/// Returns an error if the database query fails.
+pub async fn list_ready_pending(
+  pool: &PgPool,
+  limit: i64,
+) -> Result<Vec<Build>> {
+  list_pending(pool, None, None, true, limit, 0).await
+}
+
+async fn list_pending(
+  pool: &PgPool,
+  system: Option<&str>,
+  job_name: Option<&str>,
+  ready_only: bool,
+  limit: i64,
+  offset: i64,
+) -> Result<Vec<Build>> {
   let client = pool.get().await?;
   let rows = q::list_pending_in_scheduler_order()
-    .bind(&client, &system, &job_name, &limit, &offset)
+    .bind(&client, &system, &job_name, &ready_only, &limit, &offset)
     .all()
     .await?;
   rows.into_iter().map(Build::try_from).collect()

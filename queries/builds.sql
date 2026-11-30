@@ -243,6 +243,18 @@ FROM builds b
 WHERE status = 'pending'
   AND (:system::text IS NULL OR system = :system)
   AND (:job_name::text IS NULL OR job_name ILIKE '%' || :job_name || '%')
+  AND (NOT :ready_only::boolean OR (
+    NOT b.is_aggregate
+    AND NOT EXISTS (
+      SELECT 1 FROM build_dependencies bd
+      JOIN builds dep ON dep.id = bd.dependency_build_id
+      WHERE bd.build_id = b.id AND dep.status != 'succeeded'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM builds active
+      WHERE active.drv_path = b.drv_path AND active.status = 'running'
+    )
+  ))
 ORDER BY
   COALESCE((SELECT front FROM evaluation_snapshots WHERE evaluation_id = b.evaluation_id), false) DESC,
   priority DESC,
